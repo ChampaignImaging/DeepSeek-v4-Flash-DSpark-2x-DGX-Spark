@@ -25,8 +25,9 @@ while true; do
     echo -ne "\e[1;32mDeepSeek: \e[0m"
     ASSISTANT_REPLY=""
     TOKEN_COUNT=0
+    FIRST_TOKEN_TIME=""
 
-    # Start high-precision timer before curl executes
+    # Start timer (T_start) before sending request
     START_TIME=$(date +%s.%N)
 
     # 4. Stream and count tokens on the fly
@@ -43,9 +44,13 @@ while true; do
             TOKEN=$(echo "$DATA" | jq -r '.choices[0].delta.content // ""' 2>/dev/null)
 
             if [[ -n "$TOKEN" && "$TOKEN" != "null" ]]; then
+                # Capture timestamp of the very first token (TTFT marker)
+                if [[ -z "$FIRST_TOKEN_TIME" ]]; then
+                    FIRST_TOKEN_TIME=$(date +%s.%N)
+                fi
+
                 echo -n "$TOKEN"
                 ASSISTANT_REPLY="${ASSISTANT_REPLY}${TOKEN}"
-                # Increment token count for every valid chunk
                 ((TOKEN_COUNT++))
             fi
         fi
@@ -53,19 +58,32 @@ while true; do
         -H "Content-Type: application/json" \
         -d "$(jq -n --arg model "$MODEL" --argjson msgs "$HISTORY" '{model: $model, messages: $msgs, stream: true}')")
 
-    # Stop high-precision timer
+    # Stop timer (T_end)
     END_TIME=$(date +%s.%N)
 
     echo -e "\n" # Format terminal space
 
-    # 5. Compute performance metric
+    # 5. Compute performance metrics
     if (( TOKEN_COUNT > 0 )); then
-        # Calculate generation duration in seconds using bc
-        DURATION=$(echo "$END_TIME - $START_TIME" | bc)
-        # Avoid division by zero
-        if (( $(echo "$DURATION > 0" | bc -l) )); then
-            TPS=$(echo "scale=2; $TOKEN_COUNT / $DURATION" | bc)
-            echo -e "\e[33m[ Performance: $TOKEN_COUNT tokens in ${DURATION}s | $TPS tokens/sec ]\e[0m\n"
+        TOTAL_DURATION=$(echo "$END_TIME - $START_TIME" | bc -l)
+        
+        # Calculate Output TPS
+        OUTPUT_TPS=$(echo "scale=2; $TOKEN_COUNT / $TOTAL_DURATION" | bc -l)
+
+        # Calculate TTFT and Decode TPS
+        if [[ -n "$FIRST_TOKEN_TIME" ]]; then
+            TTFT=$(echo "scale=3; $FIRST_TOKEN_TIME - $START_TIME" | bc -l)
+            DECODE_DURATION=$(echo "$END_TIME - $FIRST_TOKEN_TIME" | bc -l)
+
+            if (( $(echo "$DECODE_DURATION > 0" | bc -l) && TOKEN_COUNT > 1 )); then
+                DECODE_TPS=$(echo "scale=2; ($TOKEN_COUNT - 1) / $DECODE_DURATION" | bc -l)
+            else
+                DECODE_TPS=$OUTPUT_TPS
+            fi
+
+            echo -e "\e[33m[ Performance: $TOKEN_COUNT tokens | TTFT: ${TTFT}s | Output TPS: $OUTPUT_TPS tok/s | Decode TPS: $DECODE_TPS tok/s ]\e[0m\n"
+        else
+            echo -e "\e[33m[ Performance: $TOKEN_COUNT tokens in ${TOTAL_DURATION}s | Output TPS: $OUTPUT_TPS tok/s ]\e[0m\n"
         fi
     fi
 
