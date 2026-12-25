@@ -219,9 +219,10 @@ def test_install_opencode_writes_json_and_skill(home, plugin):
 
     path = home / ".config" / "opencode" / "opencode.json"
     data = json.loads(path.read_text())
-    assert "ds4f-vision" in data["mcp"]
-    assert data["mcp"]["ds4f-vision"]["type"] == "local"
-    assert data["mcp"]["ds4f-vision"]["environment"]["DSPARK_VL_BASE_URL"] == ctx["base_url"]
+    servers = data["mcp"]["servers"]
+    assert "ds4f-vision" in servers
+    assert servers["ds4f-vision"]["type"] == "local"
+    assert servers["ds4f-vision"]["environment"]["DSPARK_VL_BASE_URL"] == ctx["base_url"]
     assert (home / ".config" / "opencode" / "skills" / "ds4f-vision" / "SKILL.md").is_file()
 
 
@@ -229,21 +230,21 @@ def test_install_opencode_removes_legacy_mcp(home, plugin):
     ctx = make_ctx(home, plugin)
     path = home / ".config" / "opencode" / "opencode.json"
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"mcp": {ih.LEGACY_SERVER_KEY: {"type": "local"}}}))
+    path.write_text(json.dumps({"mcp": {"servers": {ih.LEGACY_SERVER_KEY: {"type": "local"}}}}))
     ih.install_opencode(ctx)
     data = json.loads(path.read_text())
-    assert ih.LEGACY_SERVER_KEY not in data["mcp"]
+    assert ih.LEGACY_SERVER_KEY not in data["mcp"]["servers"]
 
 
 def test_install_opencode_preserves_other_mcp(home, plugin):
     ctx = make_ctx(home, plugin)
     path = home / ".config" / "opencode" / "opencode.json"
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"mcp": {"some-other": {"type": "local"}}}))
+    path.write_text(json.dumps({"mcp": {"servers": {"some-other": {"type": "local"}}}}))
     ih.install_opencode(ctx)
     data = json.loads(path.read_text())
-    assert "some-other" in data["mcp"]
-    assert "ds4f-vision" in data["mcp"]
+    assert "some-other" in data["mcp"]["servers"]
+    assert "ds4f-vision" in data["mcp"]["servers"]
 
 
 def test_install_omp_writes_mcp_and_skill(home, plugin):

@@ -38,4 +38,4 @@ swapped.
 
 - Sidecar must be running (`./start-deepseek-v4-flash-dspark.sh`, `ENABLE_VL_SIDECAR=1`).
 - Max 4 images per compare call. Huge images are auto-downscaled.
-- Do not send `image_url` to `:8888` — 0731 is text-only.
+- Do not send `image_url` to `:18888` — 0731 is text-only.

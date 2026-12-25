@@ -421,10 +421,14 @@ def install_opencode(ctx: dict[str, Any]) -> str:
     mcp = data.get("mcp")
     if not isinstance(mcp, dict):
         mcp = {}
-    mcp.pop(LEGACY_SERVER_KEY, None)
-    mcp[SERVER_KEY] = stdio_entry(
+    servers = mcp.get("servers")
+    if not isinstance(servers, dict):
+        servers = {}
+    servers.pop(LEGACY_SERVER_KEY, None)
+    servers[SERVER_KEY] = stdio_entry(
         ctx["uvx"], ctx["plugin"], ctx["base_url"], style="opencode"
     )
+    mcp["servers"] = servers
     data["mcp"] = mcp
     write_json(path, data)
     copy_skill(ctx["skill"], cfg_dir / "skills" / "ds4f-vision")
