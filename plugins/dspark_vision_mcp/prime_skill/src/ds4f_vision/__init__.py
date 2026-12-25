@@ -8,16 +8,21 @@ import io
 import json
 import mimetypes
 import os
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-DEFAULT_BASE_URL = "http://127.0.0.1:8889"
-DEFAULT_MODEL = "qwen3-vl-4b"
+DEFAULT_BASE_URL = "http://127.0.0.1:18889"
+# Preferred model when DSPARK_VL_MODEL is unset. We use whatever the sidecar
+# actually serves; this is only a hint, never a hard requirement.
+DEFAULT_MODEL = "qwen3-vl-2b"
 MAX_EDGE = 2048
 MAX_COMPARE = 4
+# How long to cache a resolved model id before re-querying /v1/models.
+MODEL_CACHE_TTL = 60.0
 
 EXTRACT_PROMPT = (
     "Describe this image in precise factual detail: people, animals, objects, "
@@ -94,8 +99,50 @@ def _load_data_uri(path_or_url: str) -> str:
     return f"data:{mime};base64,{b64}"
 
 
+# Resolved model cache: base URL -> (monotonic timestamp, model id).
+_model_cache: dict[str, tuple[float, str]] = {}
+
+
+def _list_models(base: str) -> list[str]:
+    """Query the sidecar's /v1/models and return served model ids (or [])."""
+    url = f"{base}/v1/models"
+    try:
+        with urllib.request.urlopen(url, timeout=15) as resp:
+            body = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"sidecar /v1/models HTTP {exc.code} at {url}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            f"sidecar /v1/models unreachable at {url} ({exc.reason})"
+        ) from exc
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, list):
+        raise RuntimeError(f"unexpected /v1/models response: {body!r}")
+    return [i["id"] for i in data if isinstance(i, dict) and isinstance(i.get("id"), str)]
+
+
+def _resolve_model(base: str, preferred: str) -> str:
+    """Pick the model to use, preferring `preferred` but falling back to any
+    model the sidecar actually serves (model-agnostic)."""
+    now = time.monotonic()
+    cached = _model_cache.get(base)
+    if cached and now - cached[0] < MODEL_CACHE_TTL:
+        return cached[1]
+
+    models = _list_models(base)
+    if not models:
+        raise RuntimeError(
+            f"sidecar at {base}/v1/models returned no models. Is the VL sidecar "
+            "running (ENABLE_VL_SIDECAR=1)?"
+        )
+    model = preferred if preferred in models else models[0]
+    _model_cache[base] = (now, model)
+    return model
+
+
 def _sidecar_chat_sync(content_parts: list[dict[str, Any]]) -> str:
-    base, model, tokens = _cfg()
+    base, preferred, tokens = _cfg()
+    model = _resolve_model(base, preferred)
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": content_parts}],
@@ -121,7 +168,7 @@ def _sidecar_chat_sync(content_parts: list[dict[str, Any]]) -> str:
             pass
         raise RuntimeError(
             f"vision sidecar HTTP {exc.code} at {url}. "
-            f"Is Qwen3-VL up on :8889? Detail: {detail or exc.reason}"
+            f"Is the VL sidecar up on {base}? Detail: {detail or exc.reason}"
         ) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(

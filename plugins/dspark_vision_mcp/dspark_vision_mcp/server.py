@@ -1,9 +1,10 @@
-"""MCP server: describe / OCR / compare via local Qwen3-VL sidecar (:8889)."""
+"""MCP server: describe / OCR / compare via local VL sidecar (:18889)."""
 
 from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from typing import Optional
@@ -12,8 +13,13 @@ from mcp.server.fastmcp import FastMCP
 
 from .images import VisionToolError, load_image_as_data_uri, load_many
 
-DEFAULT_BASE_URL = "http://127.0.0.1:8889"
-DEFAULT_MODEL = "qwen3-vl-4b"
+DEFAULT_BASE_URL = "http://127.0.0.1:18889"
+# Preferred model when DSPARK_VL_MODEL is unset. We use whatever the sidecar
+# actually serves; this is only a hint, never a hard requirement.
+DEFAULT_MODEL = "qwen3-vl-2b"
+# How long to cache a resolved model id before re-querying /v1/models, so a
+# model swap on the sidecar mid-session is picked up without hammering.
+MODEL_CACHE_TTL = 60.0
 
 EXTRACT_PROMPT = (
     "Describe this image in precise factual detail: people, animals, objects, "
@@ -51,8 +57,54 @@ def _cfg() -> tuple[str, str, int]:
     return base, model, tokens
 
 
+# Resolved model cache: base URL -> (monotonic timestamp, model id).
+_model_cache: dict[str, tuple[float, str]] = {}
+
+
+def _list_models(base: str) -> list[str]:
+    """Query the sidecar's /v1/models and return served model ids (or [])."""
+    url = f"{base}/v1/models"
+    try:
+        with urllib.request.urlopen(url, timeout=15) as resp:
+            body = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        raise VisionToolError(f"sidecar /v1/models HTTP {exc.code} at {url}") from exc
+    except urllib.error.URLError as exc:
+        raise VisionToolError(
+            f"sidecar /v1/models unreachable at {url} ({exc.reason})"
+        ) from exc
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, list):
+        raise VisionToolError(f"unexpected /v1/models response: {body!r}")
+    ids: list[str] = []
+    for item in data:
+        if isinstance(item, dict) and isinstance(item.get("id"), str):
+            ids.append(item["id"])
+    return ids
+
+
+def _resolve_model(base: str, preferred: str) -> str:
+    """Pick the model to use, preferring `preferred` but falling back to any
+    model the sidecar actually serves (model-agnostic)."""
+    now = time.monotonic()
+    cached = _model_cache.get(base)
+    if cached and now - cached[0] < MODEL_CACHE_TTL:
+        return cached[1]
+
+    models = _list_models(base)
+    if not models:
+        raise VisionToolError(
+            f"sidecar at {base}/v1/models returned no models. Is the VL sidecar "
+            "running (ENABLE_VL_SIDECAR=1)?"
+        )
+    model = preferred if preferred in models else models[0]
+    _model_cache[base] = (now, model)
+    return model
+
+
 def _sidecar_chat(content_parts: list[dict], *, max_tokens: int | None = None) -> str:
-    base, model, default_tokens = _cfg()
+    base, preferred, default_tokens = _cfg()
+    model = _resolve_model(base, preferred)
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": content_parts}],
@@ -80,13 +132,13 @@ def _sidecar_chat(content_parts: list[dict], *, max_tokens: int | None = None) -
         # surface actionable sidecar errors.
         raise VisionToolError(
             f"vision sidecar HTTP {exc.code} at {url}. "
-            f"Is Qwen3-VL up on :8889? Detail: {detail or exc.reason}"
+            f"Is the VL sidecar up on {base}? Detail: {detail or exc.reason}"
         ) from exc
     except urllib.error.URLError as exc:
         raise VisionToolError(
             f"vision sidecar unreachable at {url} ({exc.reason}). "
             "Start the stack with ./start-deepseek-v4-flash-dspark.sh "
-            "(ENABLE_VL_SIDECAR=1) and wait until :8889 /v1/models lists qwen3-vl-4b."
+            "(ENABLE_VL_SIDECAR=1) and confirm /v1/models lists a served model."
         ) from exc
     except TimeoutError as exc:
         raise VisionToolError(
@@ -113,7 +165,7 @@ def _run(fn):
 
 @mcp.tool()
 def describe_image(path_or_url: str, question: Optional[str] = None) -> str:
-    """Describe an image via the local Qwen3-VL sidecar (port 8889).
+    """Describe an image via the local VL sidecar (port 18889).
 
     Use this whenever the user references a local image path or URL and you
     need visual facts. Pass the user's question so the description focuses on
@@ -140,7 +192,7 @@ def describe_image(path_or_url: str, question: Optional[str] = None) -> str:
 
 @mcp.tool()
 def ocr_image(path_or_url: str) -> str:
-    """Extract visible text from an image via the local Qwen3-VL sidecar.
+    """Extract visible text from an image via the local VL sidecar.
 
     Args:
         path_or_url: Absolute filesystem path or http(s) URL to an image.
@@ -160,7 +212,7 @@ def ocr_image(path_or_url: str) -> str:
 
 @mcp.tool()
 def compare_images(paths: list[str], question: str) -> str:
-    """Compare up to 4 images via the local Qwen3-VL sidecar.
+    """Compare up to 4 images via the local VL sidecar.
 
     Args:
         paths: List of absolute paths or http(s) URLs (max 4).

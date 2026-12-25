@@ -2,9 +2,15 @@
 
 Local **vision tool** MCP server for the DeepSeek-V4-Flash-0731 DSpark stack.
 
-0731 stays text-only on `:8888`. This server calls the **Qwen3-VL-4B** sidecar on
-`:8889` and returns description / OCR / comparison text so the 0731 agent can
+0731 stays text-only on `:18888`. This server calls the **VL sidecar** on
+`:18889` and returns description / OCR / comparison text so the 0731 agent can
 reason natively (including `reasoning_effort=max`) without switching models.
+
+The MCP is **model-agnostic**: on each call it queries the sidecar's
+`/v1/models` and uses whatever model is actually served (preferring
+`DSPARK_VL_MODEL` when that model is present, otherwise the first available).
+It never hard-codes a model id, so it keeps working even if the preferred model
+is swapped out or absent.
 
 ---
 
@@ -23,10 +29,10 @@ only through these tools (or `scripts/vision-reason.py`).
   ds4f-vision-mcp  (stdio, launched via uvx)  — or Prime Python skill
         │  OpenAI chat.completions + image_url (base64 data URI)
         ▼
-  Qwen3-VL-4B AWQ-4bit sidecar  http://127.0.0.1:8889   (TP=2 head+worker)
+  Qwen3-VL sidecar  http://127.0.0.1:18889   (TP=2 head+worker, model-agnostic)
         │  factual description / OCR / comparison text
         ▼
-  Agent continues on 0731  http://127.0.0.1:8888
+  Agent continues on 0731  http://127.0.0.1:18888
         │  text-only reasoning (high / max effort is stable here)
         ▼
   Final answer
@@ -34,8 +40,8 @@ only through these tools (or `scripts/vision-reason.py`).
 
 | Piece | Role |
 |-------|------|
-| **0731** (`:8888`, `deepseek-v4-flash-0731`) | Reasoning / tools / chat — **text only** |
-| **VL sidecar** (`:8889`, `qwen3-vl-4b`, TP=2) | Sees pixels; sharded across both Sparks; `enable_thinking=false`, `temperature=0` |
+| **0731** (`:18888`, `deepseek-v4-flash-0731`) | Reasoning / tools / chat — **text only** |
+| **VL sidecar** (`:18889`, TP=2) | Sees pixels; sharded across both Sparks; `enable_thinking=false`, `temperature=0`. Model resolved at runtime from `/v1/models` (model-agnostic) |
 | **This MCP** | Pass-1 extraction only; returns text for 0731 to reason over |
 | **`scripts/vision-reason.py`** | Same two-pass idea without a harness (CLI) |
 
@@ -53,7 +59,7 @@ a **tool** keeps one conversation on 0731 with stable high/max reasoning.
    VL sidecar worker-first on a separate NCCL master port (`25100`).
    With `ENABLE_VL_SIDECAR=0` (default), util comes from `GPU_MEMORY_UTILIZATION_TEXT`
    (**0.835**) and the sidecar is skipped (larger main KV).
-3. When the sidecar lists `qwen3-vl-4b`, start runs
+3. When the sidecar serves any VL model, start runs
    `scripts/install-ds4f-vision-mcp.sh` **only if** `ENABLE_VL_SIDECAR=1`
    (and `INSTALL_VISION_MCP` is not `0`). The installer itself also refuses
    when the flag is off unless you pass `--force`.
@@ -98,18 +104,18 @@ extraction-only from the agent’s point of view.
 | `ENABLE_VL_SIDECAR` | `0` (default) | `1` = vision (main util **0.80** + VL); `0` = text-only (main util **0.835**) |
 | `GPU_MEMORY_UTILIZATION_TEXT` | `0.835` | Main util when flag is `0` |
 | `GPU_MEMORY_UTILIZATION_VISION` | `0.80` | Main util when flag is `1` |
-| `VL_SIDECAR_MODEL` | `cyankiwi/Qwen3-VL-4B-Instruct-AWQ-4bit` | HF id; cached by `./prepare-dspark-model-cache.sh` on both nodes |
+| `VL_SIDECAR_MODEL` | `Qwen/Qwen3-VL-2B-Instruct` | HF id; cached by `./prepare-dspark-model-cache.sh` on both nodes |
 | `VL_SIDECAR_TP_SIZE` / `VL_SIDECAR_NNODES` | `2` / `2` | Shards vision across both Sparks |
 | `VL_SIDECAR_MASTER_PORT` | `25100` | NCCL master port (DeepSeek uses `25000`) |
 | `VL_SIDECAR_GPU_UTIL` | `0.04` | Per-GPU util after TP shard (~5 GB/GPU budget; 0.02–0.03 can boot but is tight) |
 | `VL_SIDECAR_KV_CACHE_DTYPE` | `int4_per_token_head` | 4-bit KV via Triton; `nvfp4` blocked on SM12.1 (needs FlashInfer SM100) |
 | `VL_SIDECAR_ATTENTION_BACKEND` | `TRITON_ATTN` | Required for int4 KV; also avoids FlashInfer fp8 `plan()` issues |
 | `PREPARE_VL_SIDECAR_MODEL` | `0` | Set `1` so prepare-cache also downloads VL weights on head **and** worker |
-| `VL_SIDECAR_PORT` | `8889` | Sidecar listen port (head API rank) |
+| `VL_SIDECAR_PORT` | `18889` | Sidecar listen port (head API rank) |
 | `INSTALL_VISION_MCP` | `1` when vision on | Auto-register into harnesses on start (ignored if `ENABLE_VL_SIDECAR=0`) |
 | `VISION_MCP_HARNESSES` | `auto` | `auto` or `pi,omp,…,factory,commandcode` |
-| `DSPARK_VL_BASE_URL` | `http://127.0.0.1:8889` | Where this MCP posts completions |
-| `DSPARK_VL_MODEL` | `qwen3-vl-4b` | Served model id |
+| `DSPARK_VL_BASE_URL` | `http://127.0.0.1:18889` | Where this MCP posts completions |
+| `DSPARK_VL_MODEL` | `qwen3-vl-2b` | Preferred served model id; falls back to any model the sidecar reports |
 | `DSPARK_VL_MAX_TOKENS` | `1024` | Extraction max tokens |
 
 ### Errors you should see
@@ -149,7 +155,7 @@ Supported harnesses:
 | **grok** | `grok` / `~/.grok/bin/grok` or `~/.grok/config.toml` | `[mcp_servers.ds4f-vision]` in `~/.grok/config.toml` + skill ([Grok Build](https://docs.x.ai/build/features/mcp-servers)) |
 | **openclaw** | `openclaw`/`oclaw` or `~/.openclaw` | `mcp.servers.ds4f-vision` in `~/.openclaw/openclaw.json` + skill ([OpenClaw MCP](https://docs2.openclaw.ai/tools/mcp)) |
 | **zcode** | `zcode` or `~/.zcode` | User-scope `mcp.servers.ds4f-vision` in `~/.zcode/cli/config.json` (+ skill under `~/.zcode/cli/skills/`). **ZCode Desktop** reads this same MCP file (Settings → MCP Servers); restart/refresh if the app was already open ([ZCode MCP](https://zcode.z.ai/en/docs/mcp-services)). Does **not** write `~/.agents/skills/ds4f-vision` (that collided with pi’s `~/.pi/agent/skills/ds4f-vision`). |
-| **prime** | `prime-agent` or `~/.prime/agent` | Python skill `~/.prime/agent/skills/ds4f-vision` calling `:8889` directly (Prime MCP is HTTP-only; [prime-agent](https://github.com/PrimeIntellect-ai/prime-agent)) |
+| **prime** | `prime-agent` or `~/.prime/agent` | Python skill `~/.prime/agent/skills/ds4f-vision` calling `:18889` directly (Prime MCP is HTTP-only; [prime-agent](https://github.com/PrimeIntellect-ai/prime-agent)) |
 | **factory** ([Factory](https://factory.ai) / Droid) | `droid` or `~/.factory` | User-scope `mcpServers.ds4f-vision` in `~/.factory/mcp.json` + skill under `~/.factory/skills/` ([Factory MCP](https://docs.factory.ai/cli/configuration/mcp)) |
 | **commandcode** ([Command Code](https://commandcode.ai)) | `~/.commandcode` / `commandcode` / `cmd mcp` | User-scope `mcpServers.ds4f-vision` in `~/.commandcode/mcp.json` + skill under `~/.commandcode/skills/` ([Command Code MCP](https://commandcode.ai/docs/mcp)) |
 
@@ -197,7 +203,7 @@ Use absolute paths to `uvx` and the plugin so GUI/agent launches find them.
 ## Smoke (no harness)
 
 ```bash
-curl -s http://127.0.0.1:8889/v1/models | head -c 200
+curl -s http://127.0.0.1:18889/v1/models | head -c 200
 
 uv run --directory plugins/dspark_vision_mcp python -c \
   'from dspark_vision_mcp.server import describe_image; print(describe_image("/home/mia/pic2.jpg", "sweater color?"))'

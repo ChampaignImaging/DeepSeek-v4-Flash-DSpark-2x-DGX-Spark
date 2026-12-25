@@ -692,7 +692,7 @@ def install_prime(ctx: dict[str, Any]) -> str:
 
     return (
         "installed (~/.prime/agent/skills/ds4f-vision Python skill; "
-        "Prime MCP is HTTP-only so this calls :8889 directly)"
+        "Prime MCP is HTTP-only so this calls :18889 directly)"
     )
 
 
@@ -801,7 +801,7 @@ def main() -> int:
         "--base-url",
         default=os.environ.get(
             "DSPARK_VL_BASE_URL",
-            f"http://127.0.0.1:{os.environ.get('VL_SIDECAR_PORT', '8889')}",
+            f"http://127.0.0.1:{os.environ.get('VL_SIDECAR_PORT', '18889')}",
         ),
     )
     ap.add_argument(
