@@ -9,7 +9,7 @@ description: >-
 # DSpark local vision
 
 The default model (`deepseek-v4-flash-0731`) is **text-only**. Vision comes from
-MCP tools that call the on-prem **VL sidecar** (`http://127.0.0.1:18889`,
+MCP tools that call the on-prem **VL sidecar** (`http://192.168.0.60:18889`,
 TP=2 across both Sparks). The MCP resolves whatever model the sidecar serves at
 runtime (model-agnostic), so it keeps working even if the sidecar model is
 swapped.
